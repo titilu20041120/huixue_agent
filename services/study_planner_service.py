@@ -21,7 +21,11 @@ from services.schedule import (
 )
 from storage.db import init_db
 from storage.repository import StudyRepository
-from utils.goal_validation import normalize_parsed_goal, validate_parsed_goal
+from utils.goal_validation import (
+    goal_missing_fields_for_submission,
+    normalize_parsed_goal,
+    validate_parsed_goal,
+)
 
 
 def _progress_for_prompt(progress: dict) -> dict:
@@ -58,9 +62,14 @@ class StudyPlannerService:
         raw = self.parser.parse(text) if text else {}
         return normalize_parsed_goal(raw)
 
-    def goal_missing_fields(self, parsed_goal):
-        """返回仍需用户补充的字段名列表。"""
-        return validate_parsed_goal(parsed_goal)
+    def goal_missing_fields(self, parsed_goal, user_input: str | None = None):
+        """
+        返回仍需用户补充的字段名列表。
+        若提供 user_input，会结合原文判断模型是否「臆测」了周期/时长/重点，从而触发交互补全。
+        """
+        if user_input is None:
+            return validate_parsed_goal(parsed_goal)
+        return goal_missing_fields_for_submission(user_input, parsed_goal)
 
     def create_plan(self, user_input, plan_start_date=None, parsed_goal=None):
         """

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # 与 InputParser 提示词中的字段一致（顺序用于 UI 展示）
@@ -125,6 +126,73 @@ def validate_parsed_goal(goal: dict[str, Any] | None) -> list[str]:
     if not g["target_description"]:
         missing.append("target_description")
     return missing
+
+
+def _text_suggests_duration(u: str) -> bool:
+    """用户原文是否像明确说了学习周期（天数/周数/月数）。"""
+    if not u:
+        return False
+    if re.search(r"\d+\s*[天日]", u):
+        return True
+    if re.search(r"\d+\s*[个]?\s*[周週]", u):
+        return True
+    if re.search(r"[一两二三四五六七八九十半双两]+[个\s]*[周天週]", u):
+        return True
+    if re.search(r"\d+\s*个\s*月", u) or "半个月" in u or "半年" in u or "一个月" in u:
+        return True
+    return False
+
+
+def _text_suggests_daily_hours(u: str) -> bool:
+    if not u:
+        return False
+    if re.search(r"(每天|每日|一天|每晚)\s*[\d一二两三四五六七八九十]", u):
+        return True
+    if re.search(r"\d+(?:\.\d+)?\s*[个]?\s*小时", u):
+        return True
+    if re.search(r"\d+(?:\.\d+)?\s*[hH](?![a-zA-Z\u4e00-\u9fff])", u):
+        return True
+    return False
+
+
+def _text_suggests_focus(u: str, topics: list[str]) -> bool:
+    if not u or not topics:
+        return False
+    for t in topics:
+        if len(t) >= 2 and t in u:
+            return True
+    if any(k in u for k in ("重点", "主要", "章节", "单元", "模块", "部分")):
+        return True
+    return False
+
+
+def fields_not_evident_in_user_text(user_input: str, goal: dict[str, Any] | None) -> list[str]:
+    """
+    模型可能仍「猜」了数字或重点；若用户原文未体现，则强制要求走补充交互。
+    """
+    u = (user_input or "").strip()
+    g = normalize_parsed_goal(goal)
+    out: list[str] = []
+    if 1 <= g["duration_days"] <= 365 and not _text_suggests_duration(u):
+        out.append("duration_days")
+    if 0 < g["daily_hours"] <= 24 and not _text_suggests_daily_hours(u):
+        out.append("daily_hours")
+    if g["focus_topics"] and not _text_suggests_focus(u, g["focus_topics"]):
+        out.append("focus_topics")
+    return out
+
+
+def goal_missing_fields_for_submission(user_input: str, goal: dict[str, Any] | None) -> list[str]:
+    """结构化校验 + 与用户原文对照，合并去重（保持顺序）。"""
+    base = validate_parsed_goal(goal)
+    extra = fields_not_evident_in_user_text(user_input, goal)
+    seen: set[str] = set()
+    merged: list[str] = []
+    for k in base + extra:
+        if k not in seen:
+            seen.add(k)
+            merged.append(k)
+    return merged
 
 
 def merge_goal_supplements(

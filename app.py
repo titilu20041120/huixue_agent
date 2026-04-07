@@ -8,10 +8,25 @@ import streamlit as st
 
 from services.schedule import calendar_date_for_plan_day, parse_iso_date
 from services.study_planner_service import StudyPlannerService
-from utils.goal_validation import FIELD_LABELS_ZH, merge_goal_supplements
+from utils.goal_validation import (
+    FIELD_LABELS_ZH,
+    goal_missing_fields_for_submission,
+    merge_goal_supplements,
+    validate_parsed_goal,
+)
 
 GOAL_CLARIFY_CREATE = "goal_clarify_create"
 GOAL_CLARIFY_RECREATE = "goal_clarify_recreate"
+
+# 侧边栏展示标签 → 内部页面名（逻辑分支不变）
+NAV_ITEMS: list[tuple[str, str]] = [
+    ("🏠 首页总览", "首页总览"),
+    ("✨ 学习计划生成", "学习计划生成"),
+    ("📋 当前学习计划", "当前学习计划"),
+    ("📈 学习进度反馈", "学习进度反馈"),
+    ("📝 学习检测", "学习检测"),
+    ("🔄 动态调整", "动态调整"),
+]
 
 
 st.set_page_config(
@@ -38,7 +53,7 @@ def handle_goal_clarification_flow(service: StudyPlannerService, state_key: str)
         return None, None
 
     parsed = pending["parsed_goal"]
-    missing = service.goal_missing_fields(parsed)
+    missing = goal_missing_fields_for_submission(pending["user_input"], parsed)
 
     if not missing:
         st.session_state.pop(state_key, None)
@@ -52,9 +67,9 @@ def handle_goal_clarification_flow(service: StudyPlannerService, state_key: str)
             except ValueError:
                 return None, None
 
-    st.warning("根据你的描述，系统仍需要确认以下信息，请补充后再生成学习计划。")
-    st.caption("当前解析结果（模型根据原文推测的部分可能不准确，可在下方直接改正）：")
-    st.json(parsed)
+    st.warning("🧩 还缺几样信息～补全后就能生成计划啦。")
+    with st.expander("🔍 当前解析结果（可对照修改）", expanded=False):
+        st.json(parsed)
 
     with st.form(f"goal_clarify_{state_key}"):
         subject_val = duration_val = hours_val = topics_val = desc_val = None
@@ -99,10 +114,10 @@ def handle_goal_clarification_flow(service: StudyPlannerService, state_key: str)
             )
         c1, c2 = st.columns(2)
         with c1:
-            cancelled = st.form_submit_button("取消补充", use_container_width=True)
+            cancelled = st.form_submit_button("↩️ 取消", use_container_width=True)
         with c2:
             submitted = st.form_submit_button(
-                "确认补充并生成学习计划", type="primary", use_container_width=True
+                "✅ 补全并生成计划", type="primary", use_container_width=True
             )
 
     if cancelled:
@@ -113,16 +128,16 @@ def handle_goal_clarification_flow(service: StudyPlannerService, state_key: str)
         kw = {}
         if "subject" in missing:
             kw["subject"] = subject_val
-        if "duration_days" in missing:
+        if "duration_days" in missing and duration_val is not None:
             kw["duration_days"] = int(duration_val)
-        if "daily_hours" in missing:
+        if "daily_hours" in missing and hours_val is not None:
             kw["daily_hours"] = float(hours_val)
         if "focus_topics" in missing:
             kw["focus_topics_text"] = topics_val
         if "target_description" in missing:
             kw["target_description"] = desc_val
         merged = merge_goal_supplements(parsed, **kw)
-        still = service.goal_missing_fields(merged)
+        still = validate_parsed_goal(merged)
         if still:
             st.session_state[state_key]["parsed_goal"] = merged
             hint = "、".join(FIELD_LABELS_ZH[k] for k in still)
@@ -148,15 +163,15 @@ def show_plan_success(
     plan_rag: str | None,
     *,
     show_parsed_json: bool = True,
-    success_message: str = "学习计划已生成并保存。",
+    success_message: str = "🎉 计划已保存。",
 ):
     st.success(success_message)
-    show_rag_snippets("本次检索到的知识片段（RAG · 用于生成计划）", plan_rag)
+    show_rag_snippets("📚 知识库参考片段（RAG）", plan_rag)
     snap = service.get_schedule_snapshot(plan["id"])
     render_plan(plan, snap)
     if show_parsed_json:
-        st.markdown("**结构化目标**")
-        st.code(json.dumps(plan["parsed_goal"], ensure_ascii=False, indent=2), language="json")
+        with st.expander("🧾 结构化目标 JSON", expanded=False):
+            st.code(json.dumps(plan["parsed_goal"], ensure_ascii=False, indent=2), language="json")
 
 
 def show_rag_snippets(title: str, content: str | None):
@@ -166,62 +181,140 @@ def show_rag_snippets(title: str, content: str | None):
         if text:
             st.markdown(text)
         else:
-            st.caption(
-                "未检索到与当前上下文高度相关的片段。可在 `data/knowledge/` 下添加或补充 .md / .txt 后重试。"
-            )
+            st.caption("暂无命中片段。可在 `data/knowledge/` 添加 .md / .txt 后重试。")
+
+
+def page_header(title: str, subtitle: str | None = None, icon: str = "✨"):
+    sub = (
+        f'<p class="hx-subtitle">{subtitle}</p>'
+        if subtitle
+        else ""
+    )
+    st.markdown(
+        f"""
+        <div class="hx-page-head">
+            <span class="hx-page-icon" aria-hidden="true">{icon}</span>
+            <div>
+                <h1 class="hx-page-title">{title}</h1>
+                {sub}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def inject_styles():
     st.markdown(
         """
         <style>
-        .main {
-            background: linear-gradient(180deg, #f5f7fb 0%, #eef2ff 100%);
-        }
-        .block-container {
-            padding-top: 2rem;
-            padding-bottom: 2rem;
-        }
-        .hero-card, .info-card {
-            background: white;
-            border-radius: 18px;
-            padding: 1.25rem 1.4rem;
-            border: 1px solid rgba(47, 84, 235, 0.10);
-            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
-        }
-        .hero-title {
-            font-size: 2rem;
-            font-weight: 700;
-            color: #172554;
-            margin-bottom: 0.5rem;
-        }
-        .hero-desc {
-            color: #475569;
-            line-height: 1.7;
-        }
-        .section-title {
-            font-size: 1.2rem;
-            font-weight: 700;
-            color: #1e3a8a;
-            margin-top: 0.4rem;
-            margin-bottom: 0.8rem;
-        }
-        .metric-box {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 16px;
-            padding: 1rem;
-        }
-        .tag {
-            display: inline-block;
-            padding: 0.25rem 0.6rem;
-            margin-right: 0.45rem;
-            margin-bottom: 0.45rem;
-            border-radius: 999px;
-            background: #dbeafe;
-            color: #1d4ed8;
-            font-size: 0.9rem;
-        }
+            .main .block-container {
+                padding-top: 1.5rem;
+                padding-bottom: 2rem;
+                max-width: 920px;
+            }
+            .stApp {
+                background: #f6f7f9;
+            }
+            [data-testid="stSidebar"] {
+                background: #ffffff;
+                border-right: 1px solid #e8eaed;
+            }
+            [data-testid="stSidebar"] .block-container {
+                padding-top: 1.25rem;
+            }
+            #MainMenu {visibility: hidden;}
+            footer {visibility: hidden;}
+            .hx-page-head {
+                display: flex;
+                align-items: flex-start;
+                gap: 0.75rem;
+                margin-bottom: 1.25rem;
+                padding-bottom: 1rem;
+                border-bottom: 1px solid #e8eaed;
+            }
+            .hx-page-icon {
+                font-size: 1.75rem;
+                line-height: 1.2;
+            }
+            .hx-page-title {
+                font-size: 1.35rem;
+                font-weight: 600;
+                color: #1a1a1a;
+                margin: 0;
+                letter-spacing: -0.02em;
+            }
+            .hx-subtitle {
+                font-size: 0.9rem;
+                color: #5f6368;
+                margin: 0.35rem 0 0 0;
+                line-height: 1.5;
+            }
+            .hx-hero {
+                background: #fff;
+                border: 1px solid #e8eaed;
+                border-radius: 12px;
+                padding: 1.25rem 1.35rem;
+                margin-bottom: 1rem;
+            }
+            .hx-hero-title {
+                font-size: 1.25rem;
+                font-weight: 600;
+                color: #1a1a1a;
+                margin: 0 0 0.5rem 0;
+            }
+            .hx-hero-desc {
+                color: #5f6368;
+                font-size: 0.92rem;
+                line-height: 1.55;
+                margin: 0;
+            }
+            .hx-pill-row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.5rem;
+                margin: 0.75rem 0 0 0;
+            }
+            .hx-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.35rem;
+                font-size: 0.8rem;
+                padding: 0.35rem 0.65rem;
+                border-radius: 999px;
+                background: #f1f3f4;
+                color: #3c4043;
+            }
+            .hx-card {
+                background: #fff;
+                border: 1px solid #e8eaed;
+                border-radius: 10px;
+                padding: 1rem 1.1rem;
+                margin-bottom: 0.65rem;
+            }
+            .hx-section-label {
+                font-size: 0.78rem;
+                font-weight: 600;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                color: #80868b;
+                margin: 1.1rem 0 0.5rem 0;
+            }
+            .hx-task-title {
+                font-weight: 600;
+                color: #202124;
+                font-size: 0.95rem;
+            }
+            .hx-task-meta {
+                color: #80868b;
+                font-size: 0.82rem;
+                margin-top: 0.25rem;
+            }
+            div[data-testid="stExpander"] details {
+                border: 1px solid #e8eaed !important;
+                border-radius: 10px !important;
+                background: #fff !important;
+            }
         </style>
         """,
         unsafe_allow_html=True,
@@ -230,53 +323,55 @@ def inject_styles():
 
 def render_plan(plan_record, schedule_snapshot=None):
     if not plan_record:
-        st.info("暂无学习计划，请先生成。")
+        st.info("📭 暂无计划，请先去「学习计划生成」。")
         return
 
     plan_data = plan_record["plan_data"]
     if schedule_snapshot:
-        st.info(
-            f"**日历对齐**：计划起始日 `{schedule_snapshot['plan_start_date']}` · "
-            f"系统今日 `{schedule_snapshot['today_iso']}` · "
-            f"对应计划 **第 {schedule_snapshot['current_plan_day']} 天** "
-            f"（计划共 {schedule_snapshot['max_plan_day']} 个学习日任务）"
-        )
-    st.markdown('<div class="section-title">计划摘要</div>', unsafe_allow_html=True)
-    st.write(plan_data.get("summary", "暂无摘要"))
+        with st.expander("📅 日历对齐", expanded=False):
+            st.caption(
+                f"起始 **{schedule_snapshot['plan_start_date']}** · 今日 **{schedule_snapshot['today_iso']}** · "
+                f"第 **{schedule_snapshot['current_plan_day']}** / {schedule_snapshot['max_plan_day']} 天"
+            )
 
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown('<div class="info-card">', unsafe_allow_html=True)
-        st.markdown("**阶段安排**")
-        stages = plan_data.get("stages", [])
-        if stages:
-            for stage in stages:
-                st.write(
-                    f"**{stage.get('name', '阶段')}**（{stage.get('days', '待定')}）"
-                )
-                focus_list = stage.get("focus", [])
-                if focus_list:
-                    st.write("重点：" + "、".join(focus_list))
-        else:
-            st.write("暂无阶段安排")
-        st.markdown("</div>", unsafe_allow_html=True)
+    st.markdown('<p class="hx-section-label">摘要</p>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="hx-card">{plan_data.get("summary", "暂无摘要")}</div>',
+        unsafe_allow_html=True,
+    )
 
-    with col2:
-        st.markdown('<div class="info-card">', unsafe_allow_html=True)
-        st.markdown("**里程碑**")
-        milestones = plan_data.get("milestones", [])
-        if milestones:
-            for item in milestones:
-                st.write(f"- {item}")
-        else:
-            st.write("暂无里程碑信息")
-        st.markdown("</div>", unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        with st.expander("🪜 阶段安排", expanded=False):
+            stages = plan_data.get("stages", [])
+            if stages:
+                for stage in stages:
+                    st.markdown(f"**{stage.get('name', '阶段')}** · {stage.get('days', '待定')}")
+                    focus_list = stage.get("focus", [])
+                    if focus_list:
+                        st.caption("重点：" + "、".join(focus_list))
+            else:
+                st.caption("暂无")
 
-    st.markdown('<div class="section-title">每日任务</div>', unsafe_allow_html=True)
+    with c2:
+        with st.expander("🎯 里程碑", expanded=False):
+            milestones = plan_data.get("milestones", [])
+            if milestones:
+                for item in milestones:
+                    st.write(f"· {item}")
+            else:
+                st.caption("暂无")
+
     daily_tasks = plan_data.get("daily_tasks", [])
+    n_tasks = len(daily_tasks)
     start_d = None
     if schedule_snapshot:
         start_d = parse_iso_date(schedule_snapshot.get("plan_start_date"))
+
+    st.markdown(
+        f'<p class="hx-section-label">每日任务 · {n_tasks} 项</p>',
+        unsafe_allow_html=True,
+    )
     if daily_tasks:
         for task in daily_tasks:
             day_n = task.get("day", "-")
@@ -288,127 +383,147 @@ def render_plan(plan_record, schedule_snapshot=None):
                         cal_label = calendar_date_for_plan_day(start_d, dn).isoformat()
                 except (TypeError, ValueError):
                     pass
-            day_title = f"Day {day_n}"
+            line1 = f"Day {day_n}"
             if cal_label:
-                day_title += f" · 日历 {cal_label}"
+                line1 += f" · {cal_label}"
             st.markdown(
                 f"""
-                <div class="info-card" style="margin-bottom: 0.8rem;">
-                    <b>{day_title}</b><br>
-                    {task.get('task', '')}<br>
-                    <span style="color:#64748b;">预计时长：{task.get('estimated_hours', 0)} 小时</span>
+                <div class="hx-card">
+                    <div class="hx-task-title">{line1}</div>
+                    <div style="margin-top:0.35rem;color:#3c4043;font-size:0.9rem;">{task.get('task', '')}</div>
+                    <div class="hx-task-meta">⏱ 约 {task.get('estimated_hours', 0)} 小时</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
     else:
-        st.info("暂无每日任务信息。")
+        st.caption("暂无每日任务。")
 
 
 def render_sidebar(service, current_plan):
-    st.sidebar.markdown("## 导航")
-    page = st.sidebar.radio(
-        "选择页面",
-        ["首页总览", "学习计划生成", "当前学习计划", "学习进度反馈", "学习检测", "动态调整"],
+    st.sidebar.markdown("### 📌 菜单")
+    labels = [pair[0] for pair in NAV_ITEMS]
+    picked = st.sidebar.radio(
+        "页面",
+        labels,
+        label_visibility="collapsed",
     )
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("## 时钟与日历")
-    st.sidebar.metric("系统今日", date.today().isoformat())
+    page = dict(NAV_ITEMS)[picked]
+
+    st.sidebar.divider()
+    st.sidebar.caption("⏰ 今日")
+    st.sidebar.markdown(f"**{date.today().isoformat()}**")
     if current_plan:
         snap = service.get_schedule_snapshot(current_plan["id"])
         if snap:
-            st.sidebar.metric("计划第几天", snap["current_plan_day"])
+            st.sidebar.caption("📍 计划进度")
+            st.sidebar.markdown(f"第 **{snap['current_plan_day']}** 天")
             if snap["needs_attention"]:
-                st.sidebar.error("有缺勤或未达标日，请看首页提醒或去动态调整。")
+                st.sidebar.error("⚠️ 有缺勤/未达标")
             elif snap["today_tasks"]:
-                st.sidebar.success("今日有安排的学习任务。")
+                st.sidebar.success("✅ 今日有任务")
             else:
-                st.sidebar.caption("今日无对应日序任务（可能已超出计划天数或未开始）。")
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("## 当前状态")
-    st.sidebar.write("学习计划：" + ("已生成" if current_plan else "未生成"))
+                st.sidebar.caption("今日无日序任务")
+
+    st.sidebar.divider()
+    st.sidebar.caption("状态")
     if current_plan:
-        st.sidebar.caption(f"当前计划 ID：{current_plan['id']}")
+        st.sidebar.markdown("计划：**已生成** ✓")
+        with st.sidebar.expander("技术信息", expanded=False):
+            st.caption(f"计划 ID `{current_plan['id']}`")
+            st.caption(f"知识库片段 {service.retriever.chunk_count()}")
+            st.caption("编排 · LangGraph")
     else:
-        st.sidebar.caption("请先生成学习计划")
-    st.sidebar.caption(f"知识库片段数：{service.retriever.chunk_count()}（RAG）")
-    st.sidebar.caption("编排：LangGraph（计划生成 / 动态调整）")
+        st.sidebar.markdown("计划：**未生成**")
+        with st.sidebar.expander("技术信息", expanded=False):
+            st.caption(f"知识库片段 {service.retriever.chunk_count()}")
+            st.caption("编排 · LangGraph")
     return page
 
 
 def render_home(current_plan):
+    page_header(
+        "AI 学习助手",
+        "定计划 → 打卡 → 小测 → 按需调整，一条龙搞定学习节奏。",
+        icon="📘",
+    )
     st.markdown(
         """
-        <div class="hero-card">
-            <div class="hero-title">AI 学习助手</div>
-            <div class="hero-desc">
-                面向学习规划、学习执行与学习优化的智能学习辅助系统。
-                系统通过学习目标解析、学习计划生成、学习进度反馈、学习检测与动态调整，
-                帮助用户形成可执行、可跟踪、可优化的学习闭环。
+        <div class="hx-hero">
+            <p class="hx-hero-desc">
+                用自然语言说出目标，系统会帮你拆成可执行日程；记得常来记进度、做检测，偏了还能一键重排。
+            </p>
+            <div class="hx-pill-row">
+                <span class="hx-pill">✨ 智能计划</span>
+                <span class="hx-pill">📈 进度</span>
+                <span class="hx-pill">📝 小测</span>
+                <span class="hx-pill">🔄 调整</span>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.write("")
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.markdown('<div class="metric-box"><b>核心能力</b><br>学习计划生成</div>', unsafe_allow_html=True)
-    with col2:
-        st.markdown('<div class="metric-box"><b>核心能力</b><br>进度反馈与检测</div>', unsafe_allow_html=True)
-    with col3:
-        st.markdown('<div class="metric-box"><b>核心能力</b><br>动态调整优化</div>', unsafe_allow_html=True)
-
-    st.write("")
     if current_plan:
-        st.success("当前已有学习计划，可以直接继续记录进度、提交检测和动态调整。")
+        st.success("🌟 已有计划，去记进度或做个小测吧～")
         snap = service.get_schedule_snapshot(current_plan["id"])
         if snap and snap["needs_attention"]:
-            st.warning(
-                "**日历提醒**：在计划天数范围内，以下日期未打卡或当日完成率低于 50%。"
-                " 建议补录进度或前往「动态调整」重新排期。"
-            )
-            if snap["missed_days"]:
-                st.write("缺勤（无记录）：", snap["missed_days"])
-            if snap["incomplete_days"]:
-                st.write("未达标：", snap["incomplete_days"])
+            st.warning("🗓 有几天没打卡或完成率偏低，记得补录或去「动态调整」。")
+            with st.expander("缺勤 / 未达标日期", expanded=False):
+                if snap["missed_days"]:
+                    st.write("缺勤：", snap["missed_days"])
+                if snap["incomplete_days"]:
+                    st.write("未达标：", snap["incomplete_days"])
         if snap and snap["today_tasks"]:
-            st.markdown("**今日（按日历）应对齐的任务**")
+            st.markdown('<p class="hx-section-label">今日任务</p>', unsafe_allow_html=True)
             for t in snap["today_tasks"]:
-                st.write(
-                    f"- Day {t.get('day')}：{t.get('task', '')} "
-                    f"（约 {t.get('estimated_hours', 0)} 小时）"
+                st.markdown(
+                    f"""
+                    <div class="hx-card">
+                        <div class="hx-task-title">Day {t.get('day')}</div>
+                        <div style="margin-top:0.3rem;font-size:0.9rem;color:#3c4043;">{t.get('task', '')}</div>
+                        <div class="hx-task-meta">⏱ 约 {t.get('estimated_hours', 0)} 小时</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
-        render_plan(current_plan, snap)
+        with st.expander("📋 展开完整计划", expanded=False):
+            render_plan(current_plan, snap)
     else:
-        st.info("当前尚未生成学习计划。建议先进入“学习计划生成”页面创建你的学习路径。")
+        st.info("👋 还没有计划，去左侧「✨ 学习计划生成」写一句目标试试吧。")
 
 
 def render_create_plan():
-    st.markdown('<div class="section-title">学习计划生成</div>', unsafe_allow_html=True)
-    st.write("请输入你的学习目标、学习周期、每日时间和重点内容，系统将自动为你生成学习计划。")
+    page_header(
+        "学习计划生成",
+        "写清楚目标；缺信息时会自动让你补几笔，再生成计划。",
+        icon="✨",
+    )
+    with st.expander("💡 怎么用", expanded=False):
+        st.caption(
+            "选起始日 → 描述目标 → 点生成。若周期、每日时长或重点没说清，会出现补充表单。"
+        )
 
     plan_done, rag_done = handle_goal_clarification_flow(service, GOAL_CLARIFY_CREATE)
     if plan_done:
         show_plan_success(plan_done, rag_done)
 
     plan_start = st.date_input(
-        "计划第 1 天对应的日期（日历锚点）",
+        "📅 计划第 1 天（日历起点）",
         value=date.today(),
-        help="从此日起，Day 1、Day 2… 会对应到真实日历；跨天登录时按系统日期判断今日任务与是否缺勤。",
+        help="Day 1、Day 2… 与真实日期对齐；用于今日任务与缺勤判断。",
     )
     user_input = st.text_area(
-        "学习目标描述",
-        height=150,
-        placeholder="例如：我想两周复习操作系统，每天3小时，重点是进程管理和内存管理",
+        "🎯 学习目标（自然语言）",
+        height=140,
+        placeholder="例：两周复习操作系统，每天 3 小时，重点进程与内存",
     )
-    if st.button("生成并保存学习计划", type="primary", use_container_width=True):
+    if st.button("🚀 生成并保存学习计划", type="primary", use_container_width=True):
         if not user_input.strip():
             st.warning("请输入学习目标。")
         else:
             parsed = service.parse_user_goal(user_input.strip())
-            if service.goal_missing_fields(parsed):
+            if service.goal_missing_fields(parsed, user_input.strip()):
                 st.session_state[GOAL_CLARIFY_CREATE] = {
                     "user_input": user_input.strip(),
                     "plan_start": plan_start,
@@ -429,35 +544,35 @@ def render_create_plan():
 
 
 def render_current_plan(current_plan):
-    st.markdown('<div class="section-title">当前学习计划</div>', unsafe_allow_html=True)
+    page_header("当前学习计划", "查看日程；需要重来时在下方展开。", icon="📋")
     if not current_plan:
-        st.info("当前没有可展示的学习计划，请先生成。")
+        st.info("还没有计划，请先去「学习计划生成」。")
         return
     snap = service.get_schedule_snapshot(current_plan["id"])
     render_plan(current_plan, snap)
-    with st.expander("重新制定学习计划"):
+    with st.expander("🔁 重新制定学习计划"):
         plan_done, rag_done = handle_goal_clarification_flow(service, GOAL_CLARIFY_RECREATE)
         if plan_done:
             show_plan_success(
                 plan_done,
                 rag_done,
                 show_parsed_json=False,
-                success_message="新的学习计划已生成并保存。",
+                success_message="🎉 新计划已保存。",
             )
 
         existing_start = parse_iso_date(current_plan.get("plan_start_date")) or date.today()
-        plan_start = st.date_input("新计划第 1 天日期", value=existing_start)
+        plan_start = st.date_input("📅 新计划第 1 天", value=existing_start)
         user_input = st.text_area(
-            "请输入新的学习目标",
-            height=120,
-            placeholder="例如：我想一周复习数据结构，每天2小时，重点是树和图",
+            "🎯 新的学习目标",
+            height=110,
+            placeholder="例：一周复习数据结构，每天 2 小时，重点树与图",
         )
-        if st.button("重新生成计划", use_container_width=True):
+        if st.button("🚀 重新生成计划", use_container_width=True):
             if not user_input.strip():
                 st.warning("请输入新的学习目标。")
             else:
                 parsed = service.parse_user_goal(user_input.strip())
-                if service.goal_missing_fields(parsed):
+                if service.goal_missing_fields(parsed, user_input.strip()):
                     st.session_state[GOAL_CLARIFY_RECREATE] = {
                         "user_input": user_input.strip(),
                         "plan_start": plan_start,
@@ -476,51 +591,46 @@ def render_current_plan(current_plan):
                             plan,
                             plan_rag,
                             show_parsed_json=False,
-                            success_message="新的学习计划已生成并保存。",
+                            success_message="🎉 新计划已保存。",
                         )
                     else:
-                        st.error("新的学习计划生成失败，请稍后重试。")
+                        st.error("生成失败，请稍后重试。")
 
 
 def render_progress(current_plan):
-    st.markdown('<div class="section-title">学习进度反馈</div>', unsafe_allow_html=True)
+    page_header("学习进度反馈", "记一笔今天学了多少，系统会顺手出反馈和小测题。", icon="📈")
     if not current_plan:
-        st.info("请先生成学习计划后再记录进度。")
+        st.info("请先生成计划。")
         return
 
     snap = service.get_schedule_snapshot(current_plan["id"])
     if snap:
-        st.caption(
-            f"系统日期：**{snap['today_iso']}** · 计划起始 **{snap['plan_start_date']}** · "
-            f"今日为计划 **第 {snap['current_plan_day']} 天**"
-        )
-        if snap["today_tasks"]:
-            st.markdown("**本日应对齐的任务（来自计划 Day 序号）**")
-            for t in snap["today_tasks"]:
-                st.write(
-                    f"- Day {t.get('day')}：{t.get('task', '')} "
-                    f"（约 {t.get('estimated_hours', 0)} 小时）"
-                )
-        if snap["needs_attention"]:
-            st.warning(
-                "检测到历史缺勤或某日完成率不足 50%，补录时可选择对应日期，或前往「动态调整」。"
+        with st.expander("📌 今日对齐信息", expanded=False):
+            st.caption(
+                f"{snap['today_iso']} · 起始 {snap['plan_start_date']} · "
+                f"计划第 **{snap['current_plan_day']}** 天"
             )
+            if snap["today_tasks"]:
+                for t in snap["today_tasks"]:
+                    st.write(f"· Day {t.get('day')}：{t.get('task', '')}（~{t.get('estimated_hours', 0)}h）")
+        if snap["needs_attention"]:
+            st.warning("有缺勤或某天完成率低于 50%，可改日期补录或去「动态调整」。")
 
     col1, col2 = st.columns([1.1, 1])
     with col1:
         record_date = st.date_input(
-            "本条进度对应的日期",
+            "📅 进度日期",
             value=date.today(),
-            help="用于按自然日对齐每日计划；补录昨天请改选昨天日期。",
+            help="补录昨天请改选日期。",
         )
-        completion_ratio = st.slider("当日任务完成率(%)", 0, 100, 60)
-        completed_tasks = st.text_area("已完成任务", placeholder="例如：完成了进程调度算法复习")
-        pending_tasks = st.text_area("未完成任务", placeholder="例如：虚拟内存章节尚未完成")
+        completion_ratio = st.slider("✅ 当日完成度 (%)", 0, 100, 60)
+        completed_tasks = st.text_area("✔️ 已完成", placeholder="今天搞定了什么")
+        pending_tasks = st.text_area("⏳ 未完成", placeholder="还剩什么")
     with col2:
-        delay_reason = st.text_input("偏差原因（可选）", placeholder="例如：临时有其他课程任务")
-        note = st.text_area("学习备注（可选）", height=176, placeholder="例如：对页面置换算法理解还不够")
+        delay_reason = st.text_input("🤔 偏差原因（可选）", placeholder="时间不够 / 其他课挤占…")
+        note = st.text_area("💭 备注（可选）", height=160, placeholder="随手记两句")
 
-    if st.button("提交进度并生成反馈", type="primary", use_container_width=True):
+    if st.button("📤 提交进度并生成反馈", type="primary", use_container_width=True):
         progress_data = {
             "study_date": record_date.isoformat(),
             "completion_ratio": completion_ratio,
@@ -533,40 +643,43 @@ def render_progress(current_plan):
         generated_evaluation = service.generate_evaluation(current_plan["id"])
         st.session_state.latest_generated_evaluation = generated_evaluation
         if latest:
-            st.success("学习进度已记录。")
-            st.json(latest["feedback"])
+            st.success("📝 已记下～")
+            with st.expander("📊 反馈详情", expanded=False):
+                st.json(latest["feedback"])
             if generated_evaluation:
                 show_rag_snippets(
-                    "本次检索到的知识片段（RAG · 用于生成检测题）",
+                    "📚 出题参考（RAG）",
                     generated_evaluation.get("rag_context"),
                 )
-                st.info("系统已根据本次学习情况生成检测题，可前往“学习检测”页面查看。")
+                st.info("🎯 检测题已备好，去「📝 学习检测」答题吧。")
         else:
             st.error("学习进度记录失败，请稍后重试。")
 
 
 def render_evaluation(current_plan):
-    st.markdown('<div class="section-title">学习检测</div>', unsafe_allow_html=True)
+    page_header("学习检测", "先记进度才会出题；答完保存结果。", icon="📝")
     if not current_plan:
-        st.info("请先生成学习计划。")
+        st.info("请先生成计划。")
         return
 
     latest_generated_evaluation = st.session_state.latest_generated_evaluation
     latest_saved_evaluation = service.get_latest_evaluation(current_plan["id"])
 
     if latest_generated_evaluation:
-        st.caption(latest_generated_evaluation.get("focus_summary", ""))
+        if latest_generated_evaluation.get("focus_summary"):
+            st.caption(f"🎯 {latest_generated_evaluation.get('focus_summary', '')}")
         show_rag_snippets(
-            "本次检索到的知识片段（RAG · 用于生成检测题）",
+            "📚 出题参考（RAG）",
             latest_generated_evaluation.get("rag_context"),
         )
+        st.markdown('<p class="hx-section-label">题目</p>', unsafe_allow_html=True)
         for question in latest_generated_evaluation.get("questions", []):
             st.markdown(
                 f"""
-                <div class="info-card" style="margin-bottom: 0.8rem;">
-                    <b>{question.get('id', '-')} · {question.get('type', '检测题')}</b><br>
-                    {question.get('question', '')}<br>
-                    <span style="color:#64748b;">考察点：{question.get('check_point', '')}</span>
+                <div class="hx-card">
+                    <div class="hx-task-title">{question.get('id', '-')} · {question.get('type', '题')}</div>
+                    <div style="margin-top:0.4rem;font-size:0.92rem;color:#202124;">{question.get('question', '')}</div>
+                    <div class="hx-task-meta">考点：{question.get('check_point', '')}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -574,16 +687,16 @@ def render_evaluation(current_plan):
 
         total_questions = len(latest_generated_evaluation.get("questions", []))
         score = st.number_input(
-            "本次检测答对题数",
+            "✅ 答对几题？",
             min_value=0,
             max_value=max(total_questions, 1),
             value=0,
             step=1,
         )
-        user_answers = st.text_area("答题简述（可选）", placeholder="简要填写你的回答或思路")
-        evaluation_summary = st.text_area("自我总结（可选）", placeholder="例如：基础概念掌握较好，但应用分析能力不足")
+        user_answers = st.text_area("✏️ 答题简述（可选）", placeholder="一两句思路即可")
+        evaluation_summary = st.text_area("🪞 自我总结（可选）", placeholder="哪里卡住了？")
 
-        if st.button("提交检测结果", type="primary", use_container_width=True):
+        if st.button("💾 提交检测结果", type="primary", use_container_width=True):
             saved_evaluation = service.save_evaluation_result(
                 current_plan["id"],
                 score=score,
@@ -593,38 +706,40 @@ def render_evaluation(current_plan):
                 questions=latest_generated_evaluation.get("questions", []),
             )
             if saved_evaluation:
-                st.success("检测结果已保存。")
-                st.json(saved_evaluation)
+                st.success("🎉 已保存")
+                with st.expander("📊 结果详情", expanded=False):
+                    st.json(saved_evaluation)
     elif latest_saved_evaluation:
-        st.success("已存在最近一次检测结果。")
-        st.json(latest_saved_evaluation)
+        st.success("📂 已有最近一次检测结果")
+        with st.expander("📊 查看详情", expanded=False):
+            st.json(latest_saved_evaluation)
     else:
-        st.info("请先在“学习进度反馈”页面提交一次学习进度，以生成检测题。")
+        st.info("请先去「📈 学习进度反馈」提交一次进度。")
 
 
 def render_adjustment(current_plan):
-    st.markdown('<div class="section-title">动态调整</div>', unsafe_allow_html=True)
+    page_header("动态调整", "结合进度、小测和日历，重排后面的任务。", icon="🔄")
     if not current_plan:
-        st.info("请先生成学习计划。")
+        st.info("请先生成计划。")
         return
 
     snap = service.get_schedule_snapshot(current_plan["id"])
     if snap and snap["needs_attention"]:
-        st.info(
-            "当前存在日历层面的缺勤或未达标日，可在**从未提交过进度**时直接生成调整；"
-            "若已有进度记录，将把日历摘要一并交给优化智能体。"
-        )
+        with st.expander("ℹ️ 关于缺勤时如何调整", expanded=False):
+            st.caption(
+                "有日历缺勤/未达标时，即使没有进度记录也可尝试调整；若有进度，会把日历摘要一并交给优化。"
+            )
 
-    st.write("系统将结合最近一次学习进度、检测结果与**日历缺勤摘要**，对后续学习任务进行重新规划。")
-    if st.button("生成调整建议", type="primary", use_container_width=True):
+    st.caption("点按钮后，会刷新后续每日任务（原逻辑不变）。")
+    if st.button("⚡ 生成调整建议", type="primary", use_container_width=True):
         result = service.adjust_plan(current_plan["id"])
         if not result:
-            st.warning("暂无可用于调整的数据，请先提交至少一条进度记录。")
+            st.warning("需要先至少一条进度记录（或满足日历缺勤时的合成条件）。")
         else:
-            st.success("计划调整完成。")
-            st.markdown("**调整建议**")
-            st.json(result["adjustment"])
-            st.markdown("**调整后计划**")
+            st.success("✨ 已更新计划")
+            with st.expander("📊 调整说明（JSON）", expanded=False):
+                st.json(result["adjustment"])
+            st.markdown('<p class="hx-section-label">调整后日程</p>', unsafe_allow_html=True)
             ns = service.get_schedule_snapshot(result["updated_plan"]["id"])
             render_plan(result["updated_plan"], ns)
 
